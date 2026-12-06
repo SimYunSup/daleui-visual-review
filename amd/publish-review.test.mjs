@@ -165,6 +165,7 @@ test("uploads review assets before discovery, replaces older entries, and skips 
           createdAt: "2000-01-01T00:00:00Z",
         })),
         { ...summary, title: "old title" },
+        { ...summary, id: "older-capture", createdAt: "2001-01-01T00:00:00Z" },
       ]),
     ],
   ]);
@@ -198,7 +199,7 @@ test("uploads review assets before discovery, replaces older entries, and skips 
   });
   const index = JSON.parse(archive.get("index.json"));
   assert.deepEqual(index[0], summary);
-  assert.equal(index.filter((entry) => entry.id === summary.id).length, 1);
+  assert.equal(index.filter((entry) => entry.pr === summary.pr).length, 1);
   assert.equal(index.length, 50);
 
   calls.length = 0;

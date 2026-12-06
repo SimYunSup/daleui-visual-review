@@ -584,23 +584,34 @@ function BuildWorkspace({
         ? ["", `시각적 변경 ${pending}건이 모두 승인되었습니다`]
         : ["", "모든 스토리가 통과했고 시각적 변경이 없습니다"],
     );
-  const verdict = [
-    // 각 조각은 [연결형("~고"), 종결형]이며 마지막 조각만 종결형으로 씁니다.
-    `${testClauses
-      .map(([joined, final], index) =>
-        index === testClauses.length - 1 ? final : joined,
-      )
-      .join(" ")}.`,
-    changesRequested
-      ? "PR 리뷰에서 변경이 요청되었습니다."
-      : reviewApproved
-        ? "PR 리뷰에서 승인되었습니다."
-        : pending
-          ? "PR 리뷰를 기다리고 있습니다."
-          : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const verdict = readOnly
+    ? [
+        error ? `${error}개 스토리가 렌더링에 실패했습니다.` : "",
+        pending
+          ? `시각적 변경점 ${pending}건이 있습니다.`
+          : error
+            ? ""
+            : "모든 스토리가 통과했고 시각적 변경점이 없습니다.",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : [
+        // 각 조각은 [연결형("~고"), 종결형]이며 마지막 조각만 종결형으로 씁니다.
+        `${testClauses
+          .map(([joined, final], index) =>
+            index === testClauses.length - 1 ? final : joined,
+          )
+          .join(" ")}.`,
+        changesRequested
+          ? "PR 리뷰에서 변경이 요청되었습니다."
+          : reviewApproved
+            ? "PR 리뷰에서 승인되었습니다."
+            : pending
+              ? "PR 리뷰를 기다리고 있습니다."
+              : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
 
   return (
     <div className={stack}>
@@ -634,34 +645,41 @@ function BuildWorkspace({
               </Link>
             </p>
             <p className={verdictStyle}>{verdict}</p>
+            {readOnly && (
+              <p className={meta}>
+                승인·리뷰 기능은 로그인 연동 후 추가될 예정입니다.
+              </p>
+            )}
           </header>
 
-          <nav className={cards} aria-label="결과 보기">
-            <StatusCard
-              title="UI Test"
-              {...test}
-              detail={testDetail}
-              selection={{
-                build: build.id,
-                story: view === "test" ? storyId : null,
-                view: "test",
-              }}
-              active={view === "test"}
-              followLink={followLink}
-            />
-            <StatusCard
-              title="UI Review"
-              {...review}
-              detail={reviewDetail}
-              selection={{ build: build.id, story: null, view: "review" }}
-              active={view === "review"}
-              followLink={followLink}
-            />
-          </nav>
+          {!readOnly && (
+            <nav className={cards} aria-label="결과 보기">
+              <StatusCard
+                title="UI Test"
+                {...test}
+                detail={testDetail}
+                selection={{
+                  build: build.id,
+                  story: view === "test" ? storyId : null,
+                  view: "test",
+                }}
+                active={view === "test"}
+                followLink={followLink}
+              />
+              <StatusCard
+                title="UI Review"
+                {...review}
+                detail={reviewDetail}
+                selection={{ build: build.id, story: null, view: "review" }}
+                active={view === "review"}
+                followLink={followLink}
+              />
+            </nav>
+          )}
         </>
       )}
 
-      {view === "review" ? (
+      {view === "review" && !readOnly ? (
         <ReviewTab
           build={build}
           groups={groups}
@@ -1117,26 +1135,29 @@ function StoryViewer({
               </Button>
             </div>
             <div className={inline}>
-              <span className={inline} role="status">
-                {change?.saving ? (
-                  <>
-                    <Spinner label={null} size="sm" />
-                    <Text size="sm">저장 중</Text>
-                  </>
-                ) : decision ? (
-                  <>
-                    <DecisionMark decision={decision.decision} />
-                    <Text
-                      size="sm"
-                      title={dateTime.format(new Date(decision.at))}
-                    >
-                      {decision.reviewer} · {decisionLabels[decision.decision]}
-                    </Text>
-                  </>
-                ) : (
-                  <Text size="sm">승인 대기</Text>
-                )}
-              </span>
+              {!readOnly && (
+                <span className={inline} role="status">
+                  {change?.saving ? (
+                    <>
+                      <Spinner label={null} size="sm" />
+                      <Text size="sm">저장 중</Text>
+                    </>
+                  ) : decision ? (
+                    <>
+                      <DecisionMark decision={decision.decision} />
+                      <Text
+                        size="sm"
+                        title={dateTime.format(new Date(decision.at))}
+                      >
+                        {decision.reviewer} ·{" "}
+                        {decisionLabels[decision.decision]}
+                      </Text>
+                    </>
+                  ) : (
+                    <Text size="sm">승인 대기</Text>
+                  )}
+                </span>
+              )}
               {!readOnly && (
                 <div className={inline} role="group" aria-label="스토리 판정">
                   <Button

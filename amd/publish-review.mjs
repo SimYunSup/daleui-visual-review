@@ -216,7 +216,10 @@ export async function publishReview(r2, report) {
     await copyFile(manifestPath, manifest);
     await r2.put(`${build}/manifest.json`, manifest, options);
 
-    const updated = entries.filter((entry) => entry.id !== summary.id);
+    // One entry per PR: a newer capture of the same PR replaces the older one.
+    const updated = entries.filter(
+      (entry) => entry.id !== summary.id && entry.pr !== summary.pr,
+    );
     updated.push(summary);
     updated.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     await writeFile(index, JSON.stringify(updated.slice(0, 50)));
