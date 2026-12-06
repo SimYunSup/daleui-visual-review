@@ -12,10 +12,15 @@
   "r2_buckets": [
     { "binding": "REVIEWS", "bucket_name": "daleui-visual-baselines" },
   ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "daleui-visual-review",
+      "database_id": "996b77a5-82bb-460d-82c2-6c124fee1a20",
+      "migrations_dir": "migrations",
+    },
+  ],
   // Sign-in is not wired up yet: serve builds read-only and refuse every write.
-  // Enabling reviews needs the D1 binding below plus ACCESS_TEAM_DOMAIN and ACCESS_AUDIENCE.
-  // "d1_databases": [
-  //   { "binding": "DB", "database_name": "daleui-visual-review", "migrations_dir": "migrations" },
-  // ],
+  // Enabling reviews: set ACCESS_TEAM_DOMAIN and ACCESS_AUDIENCE, then drop PUBLIC_READ_ONLY.
   "vars": { "PUBLIC_READ_ONLY": "true" },
 }
