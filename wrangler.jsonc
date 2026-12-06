@@ -1,0 +1,21 @@
+{
+  "name": "daleui-visual-review",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "./dist",
+    "run_worker_first": true,
+  },
+  "r2_buckets": [
+    { "binding": "REVIEWS", "bucket_name": "daleui-visual-baselines" },
+  ],
+  // Sign-in is not wired up yet: serve builds read-only and refuse every write.
+  // Enabling reviews needs the D1 binding below plus ACCESS_TEAM_DOMAIN and ACCESS_AUDIENCE.
+  // "d1_databases": [
+  //   { "binding": "DB", "database_name": "daleui-visual-review", "migrations_dir": "migrations" },
+  // ],
+  "vars": { "PUBLIC_READ_ONLY": "true" },
+}
