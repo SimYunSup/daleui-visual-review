@@ -1,0 +1,12 @@
+{
+  // Published Storybook per build. A PR's Storybook is untrusted code, so it is
+  // served from this separate origin, never the review app's.
+  "name": "daleui-visual-storybook",
+  "main": "worker/storybook.ts",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": true,
+  "preview_urls": false,
+  "r2_buckets": [
+    { "binding": "REVIEWS", "bucket_name": "daleui-visual-baselines" },
+  ],
+}

@@ -8,7 +8,8 @@
     "check": "panda codegen && tsc",
     "test": "bun test ./worker && node --test amd/publish-review.test.mjs amd/affected.test.mjs",
     "format": "prettier --check .",
-    "deploy": "bun run build && wrangler deploy"
+    "deploy": "bun run build && wrangler deploy",
+    "deploy:storybook": "wrangler deploy --config wrangler.storybook.jsonc"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.2.8",

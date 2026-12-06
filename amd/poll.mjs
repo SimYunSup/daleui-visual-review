@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
   chown,
+  copyFile,
   mkdtemp,
   mkdir,
   readFile,
@@ -16,7 +17,12 @@ import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { affectedStories } from "./affected.mjs";
-import { publishReview, writeReview } from "./publish-review.mjs";
+import {
+  publishReview,
+  readA11y,
+  storybookFiles,
+  writeReview,
+} from "./publish-review.mjs";
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +31,7 @@ const REMOTE = `https://github.com/${REPO}.git`;
 const API = `https://api.github.com/repos/${REPO}`;
 const NODE =
   "node:24-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc";
-const CAPTURE = "daleui-visual-capture:playwright-1.63.0";
+const CAPTURE = "daleui-visual-capture:playwright-1.63.0-axe-4.14.1";
 const PREFIX = "daleui/visual/v1";
 const MIRROR = join(ROOT, "source.git");
 const GIT = ["git", "--git-dir", MIRROR];
@@ -44,6 +50,8 @@ const LIMITS = [
 const UI_PATH =
   /^(?:(?:src\/(?:components|examples|tokens|styles)|\.storybook)\/|.*\.stories\.|(?:src\/(?:preset\.ts|index\.css)|panda\.config\.ts|postcss\.config\.cjs|chromatic\.config\.json|package\.json|bun\.lock)$)/s;
 const PNG_NAME = /^[A-Za-z0-9_-]+\.png$/;
+// Baseline ZIP entry holding the main capture's per-story axe results.
+const A11Y_ENTRY = "a11y.json";
 const STORY_ID = /^[a-z0-9_-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -325,7 +333,8 @@ async function baselineNames(result) {
 }
 
 // `select(dist, entries, stories)` narrows a PR capture to the returned screenshot names;
-// without it (baselines) every story is captured.
+// without it (baselines) every story is captured. PR captures keep their Storybook in the report
+// for publication.
 function capture(sha, result, mode, image, select) {
   return withStorybook(
     sha,
@@ -343,6 +352,7 @@ function capture(sha, result, mode, image, select) {
           join(result, "review-results.json"),
           JSON.stringify({ suites: [] }),
         );
+        await keepStorybook(dist, join(result, "report", "storybook"));
         return { code: null, stories, captured };
       }
       if (captured.size < stories.size) {
@@ -362,10 +372,22 @@ function capture(sha, result, mode, image, select) {
       }
       if (!(await isFile(join(result, "report", "index.html"))))
         throw new Error("Playwright did not produce a report");
+      if (select)
+        await keepStorybook(dist, join(result, "report", "storybook"));
       return { code, stories, captured };
     },
     { stats: Boolean(select) },
   );
+}
+
+// Copies the published part of a built Storybook: regular files only, without build stats.
+async function keepStorybook(dist, target) {
+  for (const file of await storybookFiles(dist)) {
+    if (file === "preview-stats.json") continue;
+    const parts = file.split("/");
+    await mkdir(join(target, ...parts.slice(0, -1)), { recursive: true });
+    await copyFile(join(dist, ...parts), join(target, ...parts));
+  }
 }
 
 async function playwright(dist, result, mode, image) {
@@ -435,7 +457,12 @@ class R2 {
     return this.call("put", key, path, options);
   }
 
-  async call(op, key, path, { missingOk = false, prefix = PREFIX } = {}) {
+  async call(
+    op,
+    key,
+    path,
+    { missingOk = false, prefix = PREFIX, contentType } = {},
+  ) {
     const downloading = op === "get";
     const directory = dirname(path);
     const stage = downloading
@@ -473,6 +500,7 @@ class R2 {
           "object",
           op,
           `${this.bucket}/${prefix}/${key}`,
+          ...(contentType ? ["--content-type", contentType] : []),
           "--remote",
           "--file",
           `/io/${basename(stage)}`,
@@ -505,11 +533,22 @@ function zipEnvironment() {
 
 async function pack(result, archive) {
   const names = [...(await baselineNames(result))].sort();
+  const env = zipEnvironment();
   await run(["zip", "-0", "-q", archive, "-@"], {
     input: `${names.join("\n")}\n`,
     cwd: join(result, "baseline"),
-    env: zipEnvironment(),
+    env,
   });
+  const a11y = await readA11y(join(result, "a11y"));
+  const missing = names.filter((name) => !a11y.has(name.slice(0, -4))).length;
+  if (missing) console.log(`Baseline: ${missing} story(s) without axe results`);
+  await writeFile(
+    join(result, A11Y_ENTRY),
+    JSON.stringify(
+      Object.fromEntries([...a11y].sort(([a], [b]) => (a < b ? -1 : 1))),
+    ),
+  );
+  await run(["zip", "-0", "-q", archive, A11Y_ENTRY], { cwd: result, env });
 }
 
 async function unpack(archive, result) {
@@ -529,13 +568,19 @@ async function unpack(archive, result) {
   if (
     names.length !== count ||
     expected.size !== count ||
-    names.some((name) => !PNG_NAME.test(name))
+    names.some((name) => name !== A11Y_ENTRY && !PNG_NAME.test(name))
   ) {
     throw new Error("Invalid baseline ZIP entries");
   }
   const baseline = join(result, "baseline");
   await mkdir(baseline);
   await run(["unzip", "-q", archive, "-d", baseline], { env });
+  // Baseline axe results move out of the image directory to where writeReview reads them.
+  if (expected.delete(A11Y_ENTRY))
+    await rename(
+      join(baseline, A11Y_ENTRY),
+      join(result, "baseline-a11y.json"),
+    );
   if (!sameNames(expected, await baselineNames(result)))
     throw new Error("Baseline ZIP extraction mismatch");
   return expected;
@@ -807,6 +852,8 @@ async function production(r2, work, pointer, archive) {
     }
     await publishReview(r2, target);
     await writeFile(published, "");
+    // R2 now holds the published Storybook; the local copy is only needed until then.
+    await rm(join(target, "storybook"), { recursive: true, force: true });
     break;
   }
 }

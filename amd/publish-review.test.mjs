@@ -270,3 +270,234 @@ test("affected capture must not skip new stories or report uncaptured results", 
     /Captured story is not in the Storybook index: ghost/,
   );
 });
+
+function violation(id, impact = "serious") {
+  return {
+    id,
+    impact,
+    help: `${id} 도움말`,
+    helpUrl: `https://dequeuniversity.com/rules/axe/4.14/${id}?application=axeAPI`,
+    nodes: 2,
+  };
+}
+
+async function writeA11y(result, story, violations) {
+  await mkdir(join(result, "a11y"), { recursive: true });
+  await writeFile(
+    join(result, "a11y", `${story}.json`),
+    JSON.stringify({ violations }),
+  );
+}
+
+test("records axe results and flags rules the baseline capture did not report", async (t) => {
+  const { result, baseline, report, spec, review } = await fixture(t);
+  const snapshots = new Set([
+    "changed.png",
+    "clean.png",
+    "regressed.png",
+    "removed.png",
+    "tampered.png",
+    "unmeasured.png",
+  ]);
+  for (const name of [...snapshots, "added.png"]) {
+    await writeFile(join(baseline, name), `baseline ${name}`);
+  }
+  await writeFile(
+    join(result, "baseline-a11y.json"),
+    JSON.stringify({
+      changed: [violation("color-contrast")],
+      clean: [violation("label")],
+      regressed: [violation("color-contrast")],
+      removed: [violation("label")],
+    }),
+  );
+  await writeA11y(result, "added", [violation("label", null)]);
+  await writeA11y(result, "changed", [
+    violation("color-contrast"),
+    violation("button-name", "critical"),
+  ]);
+  await writeA11y(result, "clean", [violation("label")]);
+  await writeA11y(result, "regressed", [
+    violation("color-contrast"),
+    violation("image-alt"),
+  ]);
+  await writeA11y(result, "tampered", [
+    { ...violation("label"), helpUrl: "javascript:alert(1)" },
+  ]);
+
+  const manifest = await review(
+    [
+      await spec("added", "failed", ["actual"]),
+      await spec("changed", "failed", ["actual", "diff"]),
+      await spec("clean", "passed"),
+      await spec("regressed", "passed"),
+      await spec("tampered", "failed", ["actual", "diff"]),
+      await spec("unmeasured", "failed", ["actual", "diff"]),
+    ],
+    snapshots,
+  );
+
+  assert.deepEqual(manifest.counts, {
+    changed: 3,
+    added: 1,
+    removed: 1,
+    error: 0,
+    unchanged: 2,
+  });
+  const stories = Object.fromEntries(
+    manifest.stories.map((story) => [story.id, story]),
+  );
+  assert.deepEqual(Object.keys(stories), [
+    "added",
+    "changed",
+    "regressed",
+    "removed",
+    "tampered",
+    "unmeasured",
+  ]);
+  assert.deepEqual(stories.added.a11y, {
+    violations: [violation("label", null)],
+    newViolations: ["label"],
+  });
+  assert.deepEqual(stories.changed.a11y, {
+    violations: [
+      violation("color-contrast"),
+      violation("button-name", "critical"),
+    ],
+    newViolations: ["button-name"],
+  });
+  // Visually unchanged but newly inaccessible: listed with the matching capture as its image.
+  assert.deepEqual(stories.regressed, {
+    id: "regressed",
+    status: "unchanged",
+    images: ["actual"],
+    a11y: {
+      violations: [violation("color-contrast"), violation("image-alt")],
+      newViolations: ["image-alt"],
+    },
+  });
+  assert.equal(
+    await readFile(
+      join(report, "review-images", "regressed", "actual.png"),
+      "utf8",
+    ),
+    "baseline regressed.png",
+  );
+  for (const id of ["removed", "tampered", "unmeasured"]) {
+    assert.equal(stories[id].a11y, undefined, id);
+  }
+});
+
+test("a story without a baseline axe result counts every rule as new", async (t) => {
+  const { result, baseline, spec, review } = await fixture(t);
+  await writeFile(join(baseline, "kept.png"), "baseline kept.png");
+  await writeA11y(result, "kept", [violation("region", "moderate")]);
+  const manifest = await review(
+    [await spec("kept", "passed")],
+    new Set(["kept.png"]),
+  );
+  assert.deepEqual(manifest.stories[0].a11y.newViolations, ["region"]);
+  assert.equal(manifest.counts.unchanged, 1);
+});
+
+test("publishes the build's Storybook after its images and before the manifest", async (t) => {
+  const { baseline, report, spec, review } = await fixture(t);
+  await writeFile(join(baseline, "added.png"), "staged capture");
+  const { stories, ...summary } = await review([
+    await spec("added", "failed", ["actual"]),
+  ]);
+  const storybook = join(report, "storybook");
+  const files = {
+    "index.html": "<!doctype html>",
+    "iframe.html": "<!doctype html><div id=storybook-root></div>",
+    "index.json": "{}",
+    "assets/iframe-abc.js": "export {}",
+    "assets/Pretendard.woff2": "font",
+    "sb-manager/runtime.CSS": "body{}",
+    "data.bin": "bytes",
+  };
+  for (const [file, contents] of Object.entries(files)) {
+    await mkdir(join(storybook, ...file.split("/").slice(0, -1)), {
+      recursive: true,
+    });
+    await writeFile(join(storybook, ...file.split("/")), contents);
+  }
+
+  const archive = new Map();
+  const calls = [];
+  const types = new Map();
+  const r2 = {
+    async get(key) {
+      calls.push(`get ${key}`);
+      return false;
+    },
+    async put(key, path, { prefix, contentType, ...rest }) {
+      assert.equal(prefix, "reviews/v1");
+      assert.deepEqual(rest, {});
+      calls.push(`put ${key}`);
+      if (contentType !== undefined) types.set(key, contentType);
+      archive.set(key, await readFile(path, "utf8"));
+    },
+  };
+  await publishReview(r2, report);
+
+  const build = `builds/${summary.id}`;
+  const uploads = Object.keys(files).map(
+    (file) => `${build}/storybook/${file}`,
+  );
+  assert.deepEqual(calls.slice(0, 2), [
+    "get index.json",
+    `put ${build}/added/actual.png`,
+  ]);
+  assert.deepEqual(
+    calls.slice(2, -2).sort(),
+    uploads.map((key) => `put ${key}`).sort(),
+  );
+  assert.deepEqual(calls.slice(-2), [
+    `put ${build}/manifest.json`,
+    "put index.json",
+  ]);
+  for (const [file, contents] of Object.entries(files)) {
+    assert.equal(archive.get(`${build}/storybook/${file}`), contents);
+  }
+  assert.deepEqual(Object.fromEntries(types), {
+    [`${build}/storybook/index.html`]: "text/html; charset=utf-8",
+    [`${build}/storybook/iframe.html`]: "text/html; charset=utf-8",
+    [`${build}/storybook/index.json`]: "application/json",
+    [`${build}/storybook/assets/iframe-abc.js`]:
+      "text/javascript; charset=utf-8",
+    [`${build}/storybook/assets/Pretendard.woff2`]: "font/woff2",
+    [`${build}/storybook/sb-manager/runtime.CSS`]: "text/css; charset=utf-8",
+    [`${build}/storybook/data.bin`]: "application/octet-stream",
+  });
+  assert.deepEqual(JSON.parse(archive.get(`${build}/manifest.json`)), {
+    ...summary,
+    stories,
+    storybook: true,
+  });
+  assert.deepEqual(JSON.parse(archive.get("index.json")), [summary]);
+});
+
+test("a Storybook without its entry pages is not published", async (t) => {
+  const { baseline, report, spec, review } = await fixture(t);
+  await writeFile(join(baseline, "added.png"), "staged capture");
+  await review([await spec("added", "failed", ["actual"])]);
+  await mkdir(join(report, "storybook"));
+  await writeFile(join(report, "storybook", "index.html"), "");
+  const calls = [];
+  const r2 = {
+    async get() {
+      return false;
+    },
+    async put(key) {
+      calls.push(key);
+    },
+  };
+  await assert.rejects(
+    publishReview(r2, report),
+    /Storybook build is incomplete/,
+  );
+  assert.ok(
+    !calls.some((key) => key.endsWith("manifest.json") || key === "index.json"),
+  );
+});

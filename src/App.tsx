@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   Button,
@@ -17,6 +18,7 @@ import {
   Text,
 } from "daleui";
 import { css, cx } from "../styled-system/css";
+import { A11yPanel } from "./a11y";
 import { loadCapture } from "./crop";
 import { type ImageSources, StoryImages, Thumbnail } from "./images";
 import type {
@@ -39,6 +41,7 @@ const statuses = {
   added: { label: "추가", tone: "success" },
   removed: { label: "삭제", tone: "danger" },
   error: { label: "오류", tone: "danger" },
+  unchanged: { label: "변경 없음", tone: "neutral" },
 } satisfies Record<StoryStatus, { label: string; tone: Tone }>;
 const decisionLabels = { approved: "승인", rejected: "반려" };
 const reviewLabels = { approved: "승인", changes_requested: "변경 요청" };
@@ -50,8 +53,15 @@ const dateTime = new Intl.DateTimeFormat("ko-KR", {
 });
 
 const readOnly = import.meta.env.VITE_READ_ONLY === "true";
+/** 빌드별 Storybook을 올린 별도 출처. PR Storybook은 신뢰할 수 없는 코드라 리뷰 앱과 출처를 나눕니다. */
+const storybookOrigin: string | undefined =
+  import.meta.env.VITE_STORYBOOK_ORIGIN?.replace(/\/+$/, "") || undefined;
+/** 깜빡임 모드에서 기준과 현재 이미지를 바꾸는 간격(ms) */
+const strobeInterval = 700;
+const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
 type View = "test" | "review";
-type CompareMode = "pair" | "diff";
+type CompareMode = "pair" | "diff" | "strobe";
+type StrobeVariant = "expected" | "actual";
 type StatusTone = "success" | "warning" | "danger";
 type StatusIcon = "check" | "x" | "eye";
 
@@ -201,6 +211,24 @@ function imageSources(buildId: string, story: ReviewStory): ImageSources {
   const path = storyPath(buildId, story.id);
   return Object.fromEntries(
     story.images.map((variant) => [variant, `${path}/images/${variant}`]),
+  );
+}
+
+/** 시각적 변경이 아닌 스토리(렌더링 실패, 접근성 위반만 생긴 스토리)에는 판정을 내리지 않습니다. */
+function isDecidable({ status }: ReviewStory) {
+  return status === "changed" || status === "added" || status === "removed";
+}
+
+function subscribeReducedMotion(onChange: () => void) {
+  const query = window.matchMedia(reducedMotionQuery);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+function useReducedMotion() {
+  return useSyncExternalStore(
+    subscribeReducedMotion,
+    () => window.matchMedia(reducedMotionQuery).matches,
   );
 }
 
@@ -507,10 +535,19 @@ function BuildWorkspace({
   const errorItems = build.stories
     .filter(({ status }) => status === "error")
     .map((story) => ({ story, name: storyName(story.id) }));
-  const groups = groupStories(
-    build.stories.filter(({ status }) => status !== "error"),
-  );
+  // 시각적으로는 같지만 접근성 위반이 새로 생겨 목록에 오른 스토리
+  const a11yItems = build.stories
+    .filter(({ status }) => status === "unchanged")
+    .map((story) => ({ story, name: storyName(story.id) }));
+  const groups = groupStories(build.stories.filter(isDecidable));
   const changeItems = groups.flatMap(({ stories }) => stories);
+  const newViolations = build.stories.reduce(
+    (sum, { a11y }) => sum + (a11y?.newViolations.length ?? 0),
+    0,
+  );
+  const a11ySentence = newViolations
+    ? `접근성 위반 ${newViolations}건이 새로 생겼습니다.`
+    : "";
   const decisions = changeItems.map(
     ({ story }) => getDecision(story.id)?.decision,
   );
@@ -582,7 +619,9 @@ function BuildWorkspace({
     testClauses.push(
       pending
         ? ["", `시각적 변경 ${pending}건이 모두 승인되었습니다`]
-        : ["", "모든 스토리가 통과했고 시각적 변경이 없습니다"],
+        : newViolations
+          ? ["", "시각적 변경은 없습니다"]
+          : ["", "모든 스토리가 통과했고 시각적 변경이 없습니다"],
     );
   const verdict = readOnly
     ? [
@@ -591,7 +630,10 @@ function BuildWorkspace({
           ? `시각적 변경점 ${pending}건이 있습니다.`
           : error
             ? ""
-            : "모든 스토리가 통과했고 시각적 변경점이 없습니다.",
+            : newViolations
+              ? "시각적 변경점은 없습니다."
+              : "모든 스토리가 통과했고 시각적 변경점이 없습니다.",
+        a11ySentence,
       ]
         .filter(Boolean)
         .join(" ")
@@ -602,6 +644,7 @@ function BuildWorkspace({
             index === testClauses.length - 1 ? final : joined,
           )
           .join(" ")}.`,
+        a11ySentence,
         changesRequested
           ? "PR 리뷰에서 변경이 요청되었습니다."
           : reviewApproved
@@ -643,6 +686,18 @@ function BuildWorkspace({
               >
                 GitHub <Icon name="externalLink" size="xs" aria-hidden="true" />
               </Link>
+              {storybookOrigin && build.storybook && (
+                <Link
+                  href={`${storybookOrigin}/${build.id}/`}
+                  external
+                  size="sm"
+                  aria-label="이 빌드의 Storybook 보기 (새 탭)"
+                  className={inline}
+                >
+                  Storybook{" "}
+                  <Icon name="externalLink" size="xs" aria-hidden="true" />
+                </Link>
+              )}
             </p>
             <p className={verdictStyle}>{verdict}</p>
             {readOnly && (
@@ -689,7 +744,7 @@ function BuildWorkspace({
           followLink={followLink}
           save={(decision) => saveReview(build.id, decision)}
         />
-      ) : errorItems.length + changeItems.length === 0 ? (
+      ) : errorItems.length + changeItems.length + a11yItems.length === 0 ? (
         <Empty title="모든 스토리가 통과했습니다">
           {passed}개 스토리가 기준 이미지와 같습니다.
         </Empty>
@@ -698,6 +753,7 @@ function BuildWorkspace({
           build={build}
           errorItems={errorItems}
           groups={groups}
+          a11yItems={a11yItems}
           storyId={storyId}
           getDecision={getDecision}
           changes={changes}
@@ -767,6 +823,7 @@ function TestTab({
   build,
   errorItems,
   groups,
+  a11yItems,
   storyId,
   getDecision,
   changes,
@@ -779,6 +836,7 @@ function TestTab({
   build: ReviewBuild;
   errorItems: StoryItem[];
   groups: { key: string; label: string; stories: StoryItem[] }[];
+  a11yItems: StoryItem[];
   storyId: string | null;
   getDecision: (id: string) => ReviewDecision | null;
   changes: Readonly<Record<string, Change<ReviewDecision | null>>>;
@@ -795,6 +853,9 @@ function TestTab({
       ? [{ key: "errors", label: "렌더링 실패", stories: errorItems }]
       : []),
     ...groups,
+    ...(a11yItems.length
+      ? [{ key: "a11y", label: "접근성 위반", stories: a11yItems }]
+      : []),
   ];
   const ordered = sections.flatMap(({ stories }) => stories);
   const index = storyId
@@ -804,7 +865,7 @@ function TestTab({
   const previous = ordered[index - 1]?.story;
   const next = ordered[index + 1]?.story;
   const undecided = ordered
-    .filter(({ story }) => story.status !== "error" && !getDecision(story.id))
+    .filter(({ story }) => isDecidable(story) && !getDecision(story.id))
     .map(({ story }) => story.id);
 
   useEffect(() => {
@@ -882,6 +943,7 @@ function TestTab({
                 <ul className={storyList}>
                   {section.stories.map(({ story, name }) => {
                     const decision = getDecision(story.id)?.decision;
+                    const newA11y = story.a11y?.newViolations.length ?? 0;
                     const selection = {
                       build: build.id,
                       story: story.id,
@@ -906,12 +968,24 @@ function TestTab({
                             aria-hidden="true"
                           />
                           <span className={storyLinkName}>
-                            {story.status === "error" ? name.full : name.name}
+                            {story.status === "error" ||
+                            story.status === "unchanged"
+                              ? name.full
+                              : name.name}
                           </span>
                           <span className={srOnly}>
                             {statuses[story.status].label}
                             {decision && `, ${decisionLabels[decision]}`}
+                            {newA11y > 0 && `, 새 접근성 위반 ${newA11y}건`}
                           </span>
+                          {newA11y > 0 && (
+                            <Icon
+                              name="circleAlert"
+                              tone="danger"
+                              size="sm"
+                              aria-hidden="true"
+                            />
+                          )}
                           <DecisionMark decision={decision} />
                         </a>
                       </li>
@@ -928,6 +1002,13 @@ function TestTab({
           buildId={build.id}
           story={current.story}
           name={current.name.full}
+          storybookUrl={
+            storybookOrigin &&
+            build.storybook &&
+            current.story.status !== "removed"
+              ? `${storybookOrigin}/${build.id}/?path=/story/${encodeURIComponent(current.story.id)}`
+              : undefined
+          }
           position={index + 1}
           total={ordered.length}
           onPrevious={previous && (() => select(previous))}
@@ -976,6 +1057,7 @@ function StoryViewer({
   buildId,
   story,
   name,
+  storybookUrl,
   position,
   total,
   onPrevious,
@@ -990,6 +1072,8 @@ function StoryViewer({
   buildId: string;
   story: ReviewStory;
   name: string;
+  /** 이 스토리를 연 빌드 Storybook 주소. 올리지 않았거나 현재 빌드에 없는 스토리면 없습니다. */
+  storybookUrl: string | undefined;
   position: number;
   total: number;
   onPrevious: (() => void) | undefined;
@@ -1004,19 +1088,40 @@ function StoryViewer({
 }) {
   const articleRef = useRef<HTMLElement>(null);
   const [mode, setMode] = useState<CompareMode>("pair");
+  const [strobeShown, setStrobeShown] = useState<StrobeVariant>("expected");
+  const [strobePaused, setStrobePaused] = useState(false);
+  const reducedMotion = useReducedMotion();
   const busy = (change?.saving ?? false) || locked;
   const failed = story.status === "error";
+  const decidable = isDecidable(story);
   const hasDiff = story.images.includes("diff");
+  const canStrobe =
+    story.status === "changed" &&
+    story.images.includes("expected") &&
+    story.images.includes("actual");
+  const strobing = mode === "strobe" && canStrobe;
+  // 움직임 줄이기를 켠 사용자에게는 자동으로 바꾸지 않고 직접 전환하게 합니다.
+  const autoFlip = strobing && !strobePaused && !reducedMotion;
   const show: ImageVariant[] =
-    story.status === "added"
-      ? ["actual"]
+    story.status === "added" || story.status === "unchanged"
+      ? story.images.filter((variant) => variant === "actual")
       : story.status === "removed"
         ? ["expected"]
         : mode === "diff" && hasDiff
           ? ["diff"]
-          : (["expected", "actual"] as const).filter((variant) =>
-              story.images.includes(variant),
-            );
+          : strobing
+            ? [strobeShown]
+            : (["expected", "actual"] as const).filter((variant) =>
+                story.images.includes(variant),
+              );
+  const flipStrobe = () =>
+    setStrobeShown((shown) => (shown === "expected" ? "actual" : "expected"));
+
+  useEffect(() => {
+    if (!autoFlip) return;
+    const timer = setInterval(flipStrobe, strobeInterval);
+    return () => clearInterval(timer);
+  }, [autoFlip, story.id]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1039,14 +1144,24 @@ function StoryViewer({
             ? onNext
             : event.key === "Escape" && expanded
               ? () => setExpanded(false)
-              : undefined;
+              : event.key === " " &&
+                  strobing &&
+                  // 버튼과 링크에서는 스페이스가 그 컨트롤을 누릅니다.
+                  !(
+                    target instanceof HTMLElement &&
+                    target.closest("button, a, [role='button']") !== null
+                  )
+                ? reducedMotion
+                  ? flipStrobe
+                  : () => setStrobePaused((paused) => !paused)
+                : undefined;
       if (!action) return;
       event.preventDefault();
       action();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onPrevious, onNext, expanded, setExpanded]);
+  }, [onPrevious, onNext, expanded, setExpanded, strobing, reducedMotion]);
 
   useEffect(() => {
     const article = articleRef.current;
@@ -1067,7 +1182,21 @@ function StoryViewer({
                 {name}
               </Heading>
             </div>
-            <code className={rawId}>{story.id}</code>
+            <div className={inline}>
+              <code className={rawId}>{story.id}</code>
+              {storybookUrl && (
+                <Link
+                  href={storybookUrl}
+                  external
+                  size="sm"
+                  aria-label={`${name} Storybook에서 열기 (새 탭)`}
+                  className={inline}
+                >
+                  Storybook에서 열기{" "}
+                  <Icon name="externalLink" size="xs" aria-hidden="true" />
+                </Link>
+              )}
+            </div>
           </div>
           <div className={inline} role="group" aria-label="스토리 이동">
             <Text size="sm" aria-live="polite" className={positionText}>
@@ -1122,6 +1251,52 @@ function StoryViewer({
                   >
                     차이
                   </Button>
+                  <Button
+                    size="sm"
+                    variant={mode === "strobe" ? "solid" : "ghost"}
+                    tone={mode === "strobe" ? "brand" : "neutral"}
+                    aria-pressed={mode === "strobe"}
+                    disabled={!canStrobe}
+                    title={
+                      canStrobe
+                        ? "기준과 현재 이미지를 같은 자리에서 번갈아 보여줍니다"
+                        : "기준·현재 이미지가 모두 있어야 합니다"
+                    }
+                    onClick={() => setMode("strobe")}
+                  >
+                    깜빡임
+                  </Button>
+                </div>
+              )}
+              {strobing && (
+                <div className={inline} role="group" aria-label="깜빡임 제어">
+                  <span aria-live={autoFlip ? "off" : "polite"}>
+                    <Tag tone={strobeShown === "expected" ? "neutral" : "info"}>
+                      {strobeShown === "expected" ? "기준" : "현재"} 표시 중
+                    </Tag>
+                  </span>
+                  {!reducedMotion && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      tone="neutral"
+                      aria-keyshortcuts="Space"
+                      onClick={() => setStrobePaused(!strobePaused)}
+                    >
+                      {strobePaused ? "재생" : "일시정지"}
+                    </Button>
+                  )}
+                  {!autoFlip && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      tone="neutral"
+                      aria-keyshortcuts={reducedMotion ? "Space" : undefined}
+                      onClick={flipStrobe}
+                    >
+                      {strobeShown === "expected" ? "현재 보기" : "기준 보기"}
+                    </Button>
+                  )}
                 </div>
               )}
               <Button
@@ -1135,7 +1310,7 @@ function StoryViewer({
               </Button>
             </div>
             <div className={inline}>
-              {!readOnly && (
+              {!readOnly && decidable && (
                 <span className={inline} role="status">
                   {change?.saving ? (
                     <>
@@ -1158,7 +1333,7 @@ function StoryViewer({
                   )}
                 </span>
               )}
-              {!readOnly && (
+              {!readOnly && decidable && (
                 <div className={inline} role="group" aria-label="스토리 판정">
                   <Button
                     size="sm"
@@ -1223,22 +1398,35 @@ function StoryViewer({
         </div>
       ) : (
         <>
-          {(story.status === "added" || story.status === "removed") && (
+          {story.status !== "changed" && (
             <p className={note}>
               <Icon name="info" size="sm" tone="info" aria-hidden="true" />
               <Text size="sm">
                 {story.status === "added"
                   ? "새로 추가된 스토리입니다. 비교할 기준 이미지가 없어 현재 이미지만 표시합니다."
-                  : "삭제된 스토리입니다. 현재 빌드에는 없어 기준 이미지만 표시합니다."}
+                  : story.status === "removed"
+                    ? "삭제된 스토리입니다. 현재 빌드에는 없어 기준 이미지만 표시합니다."
+                    : show.length
+                      ? "시각적 변경은 없지만 접근성 위반이 새로 생긴 스토리입니다. 현재 이미지만 표시합니다."
+                      : "시각적 변경은 없지만 접근성 위반이 새로 생긴 스토리입니다. 이 스토리의 이미지는 저장되지 않았습니다."}
               </Text>
             </p>
           )}
-          <StoryImages
-            key={story.id}
-            sources={imageSources(buildId, story)}
-            show={show}
-            label={name}
-          />
+          {/* 접근성 위반만 생긴 스토리는 위반 목록이 핵심이라 이미지보다 먼저 보여줍니다. */}
+          {story.status === "unchanged" && story.a11y && (
+            <A11yPanel a11y={story.a11y} />
+          )}
+          {show.length > 0 && (
+            <StoryImages
+              key={story.id}
+              sources={imageSources(buildId, story)}
+              show={show}
+              label={name}
+            />
+          )}
+          {story.status !== "unchanged" && story.a11y && (
+            <A11yPanel a11y={story.a11y} />
+          )}
         </>
       )}
     </article>

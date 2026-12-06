@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Icon, Link, Spinner, Text } from "daleui";
 import { css, cx } from "../styled-system/css";
 import { type Capture, type Rect, cropRect, loadCapture } from "./crop";
@@ -158,7 +158,8 @@ function CropCanvas({
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  useEffect(() => {
+  // 그리기 전에 화면이 칠해지면 깜빡임 모드에서 이미지를 바꿀 때마다 빈 캔버스가 비칩니다.
+  useLayoutEffect(() => {
     const frame = frameRef.current!;
     const canvas = canvasRef.current!;
     const draw = () => {
