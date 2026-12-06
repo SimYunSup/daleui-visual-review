@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "panda codegen && vite build",
     "check": "panda codegen && tsc",
-    "test": "bun test ./worker && node --test amd/publish-review.test.mjs amd/affected.test.mjs",
+    "test": "bun test ./worker && node --test runner/publish-review.test.mjs runner/affected.test.mjs",
     "format": "prettier --check .",
     "deploy": "bun run build && wrangler deploy",
     "deploy:storybook": "wrangler deploy --config wrangler.storybook.jsonc"
